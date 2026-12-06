@@ -260,7 +260,7 @@ private fun LeafSavoirApp() {
         ) { padding ->
             when (currentTab) {
                 "Bibliothèque" -> LibraryScreen(
-                    Modifier.padding(padding), itemsState, query, { query = it }, selectedIds,
+                    Modifier.padding(padding), itemsState, tiles, query, { query = it }, selectedIds,
                     { id -> selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id },
                     { picker.launch(arrayOf("*/*")) },
                     {
@@ -294,6 +294,10 @@ private fun LeafSavoirApp() {
                     { chosen ->
                         val chosenItems = itemsState.filter { it.id in chosen }
                         shareItems(context, chosenItems, statusSetter = { status = it })
+                    },
+                    { packageName, chosen ->
+                        val chosenItems = itemsState.filter { it.id in chosen }
+                        shareItems(context, chosenItems, statusSetter = { status = it }, targetPackage = packageName)
                     },
                     { id ->
                         val removed = itemsState.find { it.id == id }
@@ -375,14 +379,16 @@ private fun LeafSavoirApp() {
 
 @Composable
 private fun LibraryScreen(
-    modifier: Modifier, data: List<SavedItem>, query: String, onQuery: (String) -> Unit, selected: Set<String>,
+    modifier: Modifier, data: List<SavedItem>, apps: List<AppTile>, query: String, onQuery: (String) -> Unit, selected: Set<String>,
     onSelect: (String) -> Unit, onImport: () -> Unit, onPaste: () -> Unit, onShare: (Set<String>) -> Unit,
+    onSendToApp: (String, Set<String>) -> Unit,
     onDelete: (String) -> Unit, onEdit: (SavedItem) -> Unit, onOpen: (SavedItem) -> Unit,
     folderFilter: String, folders: List<String>, onFolderFilter: (String) -> Unit,
     onCreateFolder: (String) -> Unit, onMoveSelected: (String) -> Unit
 ) {
     var folderMenu by remember { mutableStateOf(false) }
     var moveMenu by remember { mutableStateOf(false) }
+    var targetMenu by remember { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
     var folderName by remember { mutableStateOf("") }
     val filtered = data.filter { (folderFilter == "Tous" || it.folder == folderFilter) && (query.isBlank() || it.title.contains(query, true) || it.text.contains(query, true) || it.mime.contains(query, true)) }
@@ -412,7 +418,18 @@ private fun LibraryScreen(
         if (selected.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Text("${selected.size} sélectionné(s)", fontWeight = FontWeight.Bold)
-                Button(onClick = { onShare(selected) }) { Icon(Icons.Default.IosShare, null); Text("Partager") }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(onClick = { onShare(selected) }) { Icon(Icons.Default.IosShare, null); Text("Partager") }
+                    Box {
+                        OutlinedButton(onClick = { targetMenu = true }) { Icon(Icons.Default.Send, null); Text("Vers Leaf") }
+                        DropdownMenu(expanded = targetMenu, onDismissRequest = { targetMenu = false }) {
+                            apps.filter { it.visible }.forEach { app ->
+                                DropdownMenuItem(text = { Text(app.label) }, onClick = { onSendToApp(app.packageName, selected); targetMenu = false })
+                            }
+                            if (apps.none { it.visible }) DropdownMenuItem(text = { Text("Aucune application configurée") }, onClick = { targetMenu = false })
+                        }
+                    }
+                }
             }
         }
         if (filtered.isEmpty()) Text("Aucun contenu. Collez du texte ou importez des images et documents.", color = Color.Gray)
@@ -487,7 +504,7 @@ private fun ToolsScreen(modifier: Modifier, status: String, onStatus: (String) -
     }
 }
 
-private fun shareItems(context: Context, items: List<SavedItem>, statusSetter: (String) -> Unit = {}) {
+private fun shareItems(context: Context, items: List<SavedItem>, statusSetter: (String) -> Unit = {}, targetPackage: String? = null) {
     if (items.isEmpty()) { statusSetter("Sélectionnez au moins un élément."); return }
     try {
         val uris = ArrayList<Uri>()
@@ -506,8 +523,14 @@ private fun shareItems(context: Context, items: List<SavedItem>, statusSetter: (
             intent.type = "text/plain"
             intent.putExtra(Intent.EXTRA_TEXT, texts)
         }
-        context.startActivity(Intent.createChooser(intent, "Partager depuis LeafSavoir"))
-        statusSetter("Partage Android ouvert.")
+        if (targetPackage.isNullOrBlank()) {
+            context.startActivity(Intent.createChooser(intent, "Partager depuis LeafSavoir"))
+            statusSetter("Partage Android ouvert.")
+        } else {
+            intent.setPackage(targetPackage)
+            context.startActivity(intent)
+            statusSetter("Envoi transmis à l'application sélectionnée.")
+        }
     } catch (_: Exception) { statusSetter("Le partage n'a pas pu être préparé.") }
 }
 
