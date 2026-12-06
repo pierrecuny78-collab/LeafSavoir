@@ -140,6 +140,10 @@ private fun LeafSavoirApp() {
     var editorText by remember { mutableStateOf("") }
     var editorTitle by remember { mutableStateOf("") }
     var showEditor by remember { mutableStateOf(false) }
+    var editingItemId by remember { mutableStateOf<String?>(null) }
+    var showAddTile by remember { mutableStateOf(false) }
+    var newTileName by remember { mutableStateOf("") }
+    var newTilePackage by remember { mutableStateOf("") }
     var renameTile by remember { mutableStateOf<AppTile?>(null) }
     var renameValue by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("Votre espace de connaissances est prêt.") }
@@ -149,10 +153,22 @@ private fun LeafSavoirApp() {
         prefs.edit().putString("items", encodeItems(next)).apply()
     }
     fun saveText(title: String, text: String) {
-        if (text.isBlank()) return
-        val entry = SavedItem(UUID.randomUUID().toString(), title.ifBlank { text.lineSequence().first().take(60) }, "TEXTE", "text/plain", text)
-        persist(listOf(entry) + itemsState)
-        status = "Contenu enregistré dans LeafSavoir."
+        val existingId = editingItemId
+        val cleanTitle = title.ifBlank { text.lineSequence().firstOrNull()?.take(60).orEmpty().ifBlank { "Sans titre" } }
+        if (existingId != null) {
+            val existing = itemsState.find { it.id == existingId }
+            if (existing != null) {
+                persist(itemsState.map { item ->
+                    if (item.id == existingId) item.copy(title = cleanTitle, text = if (item.kind == "TEXTE") text else item.text) else item
+                })
+                status = "Modification enregistrée."
+            }
+        } else if (text.isNotBlank()) {
+            val entry = SavedItem(UUID.randomUUID().toString(), cleanTitle, "TEXTE", "text/plain", text)
+            persist(listOf(entry) + itemsState)
+            status = "Contenu enregistré dans LeafSavoir."
+        }
+        editingItemId = null
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -190,7 +206,7 @@ private fun LeafSavoirApp() {
                 }
             },
             floatingActionButton = {
-                if (currentTab == "Bibliothèque") FloatingActionButton(onClick = { editorTitle = ""; editorText = ""; showEditor = true }, containerColor = LeafGreen, contentColor = LeafNavy) { Icon(Icons.Default.Add, "Créer") }
+                if (currentTab == "Bibliothèque") FloatingActionButton(onClick = { editingItemId = null; editorTitle = ""; editorText = ""; showEditor = true }, containerColor = LeafGreen, contentColor = LeafNavy) { Icon(Icons.Default.Add, "Créer") }
             }
         ) { padding ->
             when (currentTab) {
@@ -225,12 +241,13 @@ private fun LeafSavoirApp() {
                         shareItems(context, chosenItems, statusSetter = { status = it })
                     },
                     { id -> persist(itemsState.filterNot { it.id == id }); selectedIds = selectedIds - id; status = "Élément supprimé." },
-                    { item -> editorTitle = item.title; editorText = item.text; showEditor = true }
+                    { item -> editingItemId = item.id; editorTitle = item.title; editorText = item.text; showEditor = true }
                 )
                 "Applications" -> AppsScreen(Modifier.padding(padding), tiles, { tile -> renameTile = tile; renameValue = tile.label },
                     { tile -> launchLeafApp(context, tile, { status = it }) },
                     { tile -> tiles = tiles.map { if (it.packageName == tile.packageName) it.copy(visible = !it.visible) else it }; prefs.edit().putString("tiles", encodeTiles(tiles)).apply() },
-                    { tile -> tiles = tiles.filterNot { it.packageName == tile.packageName }; prefs.edit().putString("tiles", encodeTiles(tiles)).apply() })
+                    { tile -> tiles = tiles.filterNot { it.packageName == tile.packageName }; prefs.edit().putString("tiles", encodeTiles(tiles)).apply() },
+                    { showAddTile = true; newTileName = ""; newTilePackage = "" })
                 else -> ToolsScreen(Modifier.padding(padding), status, { status = it }, { picker.launch(arrayOf("*/*")) }, { itemsState.forEach { shareItems(context, listOf(it)) { status = it } } })
             }
         }
@@ -238,7 +255,7 @@ private fun LeafSavoirApp() {
 
     if (showEditor) AlertDialog(
         onDismissRequest = { showEditor = false },
-        title = { Text("Nouvelle fiche / note") },
+        title = { Text(if (editingItemId == null) "Nouvelle fiche / note" else "Modifier le contenu") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(editorTitle, { editorTitle = it }, label = { Text("Titre") }, singleLine = true)
             OutlinedTextField(editorText, { editorText = it }, label = { Text("Texte ou contenu") }, minLines = 4)
@@ -246,6 +263,28 @@ private fun LeafSavoirApp() {
         confirmButton = { TextButton(onClick = { saveText(editorTitle, editorText); showEditor = false }) { Text("Enregistrer") } },
         dismissButton = { TextButton(onClick = { showEditor = false }) { Text("Annuler") } }
     )
+    if (showAddTile) {
+        AlertDialog(
+            onDismissRequest = { showAddTile = false },
+            title = { Text("Ajouter une application") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(newTileName, { newTileName = it }, label = { Text("Nom affiché") }, singleLine = true)
+                OutlinedTextField(newTilePackage, { newTilePackage = it }, label = { Text("Identifiant Android (package)") }, singleLine = true)
+                Text("Exemple : com.exemple.monapplication", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+            } },
+            confirmButton = { TextButton(onClick = {
+                val pkg = newTilePackage.trim()
+                val name = newTileName.trim()
+                if (pkg.isNotBlank() && pkg.contains(".") && name.isNotBlank() && tiles.none { it.packageName == pkg }) {
+                    tiles = tiles + AppTile(pkg, name)
+                    prefs.edit().putString("tiles", encodeTiles(tiles)).apply()
+                    status = "Bouton " + name + " ajouté."
+                    showAddTile = false
+                } else status = "Nom ou identifiant invalide, ou application déjà présente."
+            }) { Text("Ajouter") } },
+            dismissButton = { TextButton(onClick = { showAddTile = false }) { Text("Annuler") } }
+        )
+    }
     renameTile?.let { tile ->
         AlertDialog(onDismissRequest = { renameTile = null }, title = { Text("Renommer le bouton") },
             text = { OutlinedTextField(renameValue, { renameValue = it }, label = { Text("Nom personnalisé") }) },
@@ -299,24 +338,25 @@ private fun LibraryScreen(
 }
 
 @Composable
-private fun AppsScreen(modifier: Modifier, tiles: List<AppTile>, onRename: (AppTile) -> Unit, onLaunch: (AppTile) -> Unit, onHide: (AppTile) -> Unit, onDelete: (AppTile) -> Unit) {
+private fun AppsScreen(modifier: Modifier, tiles: List<AppTile>, onRename: (AppTile) -> Unit, onLaunch: (AppTile) -> Unit, onHide: (AppTile) -> Unit, onDelete: (AppTile) -> Unit, onAdd: () -> Unit) {
     Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Mes applications Leaf", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("Personnalisez les boutons. Supprimer un bouton ne désinstalle jamais l'application.")
-        tiles.filter { it.visible }.forEach { tile ->
+        Text("Ajoutez vos applications par leur identifiant Android. Supprimer un bouton ne désinstalle jamais l'application.")
+        Button(onClick = onAdd, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(6.dp)); Text("Ajouter une application") }
+        tiles.forEach { tile ->
             ElevatedCard {
                 Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Book, null, tint = LeafGreen)
                     Spacer(Modifier.width(10.dp))
                     Text(tile.label, Modifier.weight(1f), fontWeight = FontWeight.Medium)
-                    TextButton(onClick = { onLaunch(tile) }) { Text("Ouvrir") }
+                    if (tile.visible) TextButton(onClick = { onLaunch(tile) }) { Text("Ouvrir") }
                     IconButton(onClick = { onRename(tile) }) { Icon(Icons.Default.Edit, "Renommer") }
-                    IconButton(onClick = { onHide(tile) }) { Icon(Icons.Default.Delete, "Masquer") }
+                    TextButton(onClick = { onHide(tile) }) { Text(if (tile.visible) "Masquer" else "Afficher") }
                     IconButton(onClick = { onDelete(tile) }) { Icon(Icons.Default.Delete, "Supprimer le bouton") }
                 }
             }
         }
-        if (tiles.none { it.visible }) Text("Aucun bouton visible. Les applications peuvent être réajoutées depuis la configuration.")
+        if (tiles.isEmpty()) Text("Aucune application ajoutée pour le moment.")
     }
 }
 
