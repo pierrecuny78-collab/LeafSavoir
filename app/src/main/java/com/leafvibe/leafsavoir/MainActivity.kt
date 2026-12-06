@@ -288,7 +288,7 @@ private fun LeafSavoirApp() {
                                     }
                                 } else status = "Impossible de lire l'image copiée."
                             } catch (_: Exception) { status = "Impossible de récupérer l'image du presse-papiers." }
-                        } else if (text.isNotBlank()) { saveText("Texte copié", text); status = "Texte du presse-papiers ajouté." }
+                        } else if (text.isNotBlank()) { saveText("Texte copié", text) }
                         else status = "Le presse-papiers ne contient pas de texte ou d'image accessible."
                     },
                     { chosen ->
