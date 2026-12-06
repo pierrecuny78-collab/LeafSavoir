@@ -40,6 +40,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import java.security.MessageDigest
 
 private val LeafNavy = Color(0xFF0F1B2B)
 private val LeafGreen = Color(0xFF22C55E)
@@ -52,7 +56,8 @@ private data class SavedItem(
     val mime: String,
     val text: String = "",
     val fileName: String = "",
-    val created: Long = System.currentTimeMillis()
+    val created: Long = System.currentTimeMillis(),
+    val folder: String = "Non classé"
 )
 
 private data class AppTile(val packageName: String, val defaultName: String, val customName: String = "", val visible: Boolean = true) {
@@ -134,6 +139,8 @@ private fun LeafSavoirApp() {
     val prefs = remember { context.getSharedPreferences("leaf_savoir", Context.MODE_PRIVATE) }
     var itemsState by remember { mutableStateOf(loadItems(prefs)) }
     var tiles by remember { mutableStateOf(loadTiles(prefs)) }
+    var folders by remember { mutableStateOf((prefs.getStringSet("folders", null) ?: setOf("Non classé")).toList().sorted()) }
+    var folderFilter by remember { mutableStateOf("Tous") }
     var query by remember { mutableStateOf("") }
     var currentTab by remember { mutableStateOf("Bibliothèque") }
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
@@ -171,8 +178,26 @@ private fun LeafSavoirApp() {
         editingItemId = null
     }
 
+    val backupExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) try {
+            backupItems(context, uri, itemsState)
+            status = "Sauvegarde ZIP créée avec les fiches et les fichiers."
+        } catch (_: Exception) { status = "Échec de la création de la sauvegarde ZIP." }
+    }
+    val backupImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) try {
+            val restored = restoreItems(context, uri)
+            persist(restored)
+            folders = (restored.map { it.folder } + "Non classé").distinct().sorted()
+            prefs.edit().putStringSet("folders", folders.toSet()).apply()
+            selectedIds = emptySet()
+            status = restored.size.toString() + " élément(s) restauré(s) depuis la sauvegarde."
+        } catch (_: Exception) { status = "Sauvegarde invalide ou impossible à restaurer." }
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         var imported = 0
+        var duplicates = 0
         uris.forEach { uri ->
             try {
                 val name = queryName(context, uri) ?: "Document"
@@ -180,12 +205,18 @@ private fun LeafSavoirApp() {
                 val extension = name.substringAfterLast('.', "bin").take(8)
                 val file = File(context.filesDir, "leaf_${UUID.randomUUID()}.$extension")
                 context.contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use(input::copyTo) }
-                val item = SavedItem(UUID.randomUUID().toString(), name, "FICHIER", mime, fileName = file.name)
-                persist(listOf(item) + itemsState)
-                imported++
+                val digest = sha256(file)
+                val duplicate = itemsState.any { existing ->
+                    existing.kind == "FICHIER" && File(context.filesDir, existing.fileName).let { it.exists() && sha256(it) == digest }
+                }
+                if (duplicate) { file.delete(); duplicates++ } else {
+                    val item = SavedItem(UUID.randomUUID().toString(), name, "FICHIER", mime, fileName = file.name, folder = folderFilter.takeUnless { it == "Tous" } ?: "Non classé")
+                    persist(listOf(item) + itemsState)
+                    imported++
+                }
             } catch (_: Exception) { status = "Impossible d'importer un fichier. Vérifiez son accès." }
         }
-        if (imported > 0) status = "$imported fichier(s) importé(s) et conservé(s) hors connexion."
+        if (imported > 0 || duplicates > 0) status = "$imported fichier(s) importé(s), $duplicates doublon(s) ignoré(s)."
     }
 
     MaterialTheme(colorScheme = lightColorScheme(primary = LeafGreen, onPrimary = LeafNavy, secondary = LeafNavy, background = LeafSurface, surface = Color.White)) {
@@ -241,14 +272,28 @@ private fun LeafSavoirApp() {
                         shareItems(context, chosenItems, statusSetter = { status = it })
                     },
                     { id -> persist(itemsState.filterNot { it.id == id }); selectedIds = selectedIds - id; status = "Élément supprimé." },
-                    { item -> editingItemId = item.id; editorTitle = item.title; editorText = item.text; showEditor = true }
+                    { item -> editingItemId = item.id; editorTitle = item.title; editorText = item.text; showEditor = true },
+                    folderFilter, folders, { folderFilter = it },
+                    { folder ->
+                        folders = (folders + folder).distinct().sorted()
+                        prefs.edit().putStringSet("folders", folders.toSet()).apply()
+                        status = "Dossier $folder créé."
+                    },
+                    { folder ->
+                        persist(itemsState.map { if (it.id in selectedIds) it.copy(folder = folder) else it })
+                        selectedIds = emptySet()
+                        status = "Contenus déplacés vers $folder."
+                    }
                 )
                 "Applications" -> AppsScreen(Modifier.padding(padding), tiles, { tile -> renameTile = tile; renameValue = tile.label },
                     { tile -> launchLeafApp(context, tile, { status = it }) },
                     { tile -> tiles = tiles.map { if (it.packageName == tile.packageName) it.copy(visible = !it.visible) else it }; prefs.edit().putString("tiles", encodeTiles(tiles)).apply() },
                     { tile -> tiles = tiles.filterNot { it.packageName == tile.packageName }; prefs.edit().putString("tiles", encodeTiles(tiles)).apply() },
                     { showAddTile = true; newTileName = ""; newTilePackage = "" })
-                else -> ToolsScreen(Modifier.padding(padding), status, { status = it }, { picker.launch(arrayOf("*/*")) }, { itemsState.forEach { shareItems(context, listOf(it)) { status = it } } })
+                else -> ToolsScreen(Modifier.padding(padding), status, { status = it }, { picker.launch(arrayOf("*/*")) },
+                    { itemsState.forEach { shareItems(context, listOf(it)) { status = it } } },
+                    { backupExporter.launch("LeafSavoir-sauvegarde.zip") },
+                    { backupImporter.launch(arrayOf("application/zip", "application/x-zip-compressed")) })
             }
         }
     }
@@ -301,13 +346,34 @@ private fun LeafSavoirApp() {
 private fun LibraryScreen(
     modifier: Modifier, data: List<SavedItem>, query: String, onQuery: (String) -> Unit, selected: Set<String>,
     onSelect: (String) -> Unit, onImport: () -> Unit, onPaste: () -> Unit, onShare: (Set<String>) -> Unit,
-    onDelete: (String) -> Unit, onEdit: (SavedItem) -> Unit
+    onDelete: (String) -> Unit, onEdit: (SavedItem) -> Unit,
+    folderFilter: String, folders: List<String>, onFolderFilter: (String) -> Unit,
+    onCreateFolder: (String) -> Unit, onMoveSelected: (String) -> Unit
 ) {
-    val filtered = data.filter { query.isBlank() || it.title.contains(query, true) || it.text.contains(query, true) || it.mime.contains(query, true) }
+    var folderMenu by remember { mutableStateOf(false) }
+    var moveMenu by remember { mutableStateOf(false) }
+    var showFolderDialog by remember { mutableStateOf(false) }
+    var folderName by remember { mutableStateOf("") }
+    val filtered = data.filter { (folderFilter == "Tous" || it.folder == folderFilter) && (query.isBlank() || it.title.contains(query, true) || it.text.contains(query, true) || it.mime.contains(query, true)) }
     Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Votre bibliothèque", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text("${data.size} élément(s) conservé(s) sur cet appareil", color = Color.DarkGray)
         OutlinedTextField(query, onQuery, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Rechercher dans vos contenus") }, leadingIcon = { Icon(Icons.Default.Search, null) })
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box {
+                TextButton(onClick = { folderMenu = true }) { Icon(Icons.Default.Folder, null); Text("Dossier : $folderFilter") }
+                DropdownMenu(expanded = folderMenu, onDismissRequest = { folderMenu = false }) {
+                    (listOf("Tous") + folders).forEach { folder -> DropdownMenuItem(text = { Text(folder) }, onClick = { onFolderFilter(folder); folderMenu = false }) }
+                    DropdownMenuItem(text = { Text("Créer un dossier") }, onClick = { folderMenu = false; folderName = ""; showFolderDialog = true })
+                }
+            }
+            if (selected.isNotEmpty()) Box {
+                TextButton(onClick = { moveMenu = true }) { Icon(Icons.Default.Folder, null); Text("Déplacer") }
+                DropdownMenu(expanded = moveMenu, onDismissRequest = { moveMenu = false }) {
+                    folders.forEach { folder -> DropdownMenuItem(text = { Text(folder) }, onClick = { onMoveSelected(folder); moveMenu = false }) }
+                }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onPaste, modifier = Modifier.weight(1f)) { Icon(Icons.Default.ContentPaste, null); Spacer(Modifier.width(5.dp)); Text("Coller") }
             OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(5.dp)); Text("Importer") }
@@ -327,6 +393,7 @@ private fun LibraryScreen(
                         Column(Modifier.weight(1f).selectable(selected = item.id in selected, onClick = { onSelect(item.id) })) {
                             Text(item.title, fontWeight = FontWeight.SemiBold)
                             Text(if (item.kind == "TEXTE") item.text.take(120) else "${item.mime} • fichier local", style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
+                            Text(item.folder, style = MaterialTheme.typography.labelSmall, color = LeafGreen)
                         }
                         IconButton(onClick = { onEdit(item) }) { Icon(Icons.Default.Edit, "Modifier") }
                         IconButton(onClick = { onDelete(item.id) }) { Icon(Icons.Default.Delete, "Supprimer") }
@@ -335,6 +402,17 @@ private fun LibraryScreen(
             }
         }
     }
+    if (showFolderDialog) AlertDialog(
+        onDismissRequest = { showFolderDialog = false },
+        title = { Text("Créer un dossier") },
+        text = { OutlinedTextField(folderName, { folderName = it }, label = { Text("Nom du dossier") }, singleLine = true) },
+        confirmButton = { TextButton(onClick = {
+            val clean = folderName.trim()
+            if (clean.isNotBlank() && clean !in folders && clean != "Tous") onCreateFolder(clean)
+            showFolderDialog = false
+        }) { Text("Créer") } },
+        dismissButton = { TextButton(onClick = { showFolderDialog = false }) { Text("Annuler") } }
+    )
 }
 
 @Composable
@@ -361,7 +439,7 @@ private fun AppsScreen(modifier: Modifier, tiles: List<AppTile>, onRename: (AppT
 }
 
 @Composable
-private fun ToolsScreen(modifier: Modifier, status: String, onStatus: (String) -> Unit, onImport: () -> Unit, onShareAll: () -> Unit) {
+private fun ToolsScreen(modifier: Modifier, status: String, onStatus: (String) -> Unit, onImport: () -> Unit, onShareAll: () -> Unit, onBackup: () -> Unit, onRestore: () -> Unit) {
     Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Outils et sauvegardes", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         ElevatedCard { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -371,7 +449,9 @@ private fun ToolsScreen(modifier: Modifier, status: String, onStatus: (String) -
         } }
         OutlinedButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) { Text("Importer des fichiers") }
         OutlinedButton(onClick = onShareAll, modifier = Modifier.fillMaxWidth()) { Text("Partager les éléments") }
-        Text("Prochaine évolution : sauvegarde ZIP complète et restauration, catégories et sous-dossiers, corbeille et transfert ciblé vers les applications Leaf.", style = MaterialTheme.typography.bodySmall)
+        Button(onClick = onBackup, modifier = Modifier.fillMaxWidth()) { Text("Créer une sauvegarde ZIP") }
+        OutlinedButton(onClick = onRestore, modifier = Modifier.fillMaxWidth()) { Text("Restaurer une sauvegarde ZIP") }
+        Text("Les sauvegardes incluent les fiches et les fichiers importés. Conserve une copie du ZIP sur ta carte SD.", style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -414,12 +494,12 @@ private fun loadItems(prefs: android.content.SharedPreferences): List<SavedItem>
     val array = JSONArray(prefs.getString("items", "[]"))
     (0 until array.length()).map { i ->
         val o = array.getJSONObject(i)
-        SavedItem(o.getString("id"), o.getString("title"), o.getString("kind"), o.getString("mime"), o.optString("text"), o.optString("fileName"), o.optLong("created"))
+        SavedItem(o.getString("id"), o.getString("title"), o.getString("kind"), o.getString("mime"), o.optString("text"), o.optString("fileName"), o.optLong("created"), o.optString("folder", "Non classé"))
     }
 } catch (_: Exception) { emptyList() }
 
 private fun encodeItems(items: List<SavedItem>): String = JSONArray().apply {
-    items.forEach { item -> put(JSONObject().put("id", item.id).put("title", item.title).put("kind", item.kind).put("mime", item.mime).put("text", item.text).put("fileName", item.fileName).put("created", item.created)) }
+    items.forEach { item -> put(JSONObject().put("id", item.id).put("title", item.title).put("kind", item.kind).put("mime", item.mime).put("text", item.text).put("fileName", item.fileName).put("created", item.created).put("folder", item.folder)) }
 }.toString()
 
 private fun loadTiles(prefs: android.content.SharedPreferences): List<AppTile> = try {
