@@ -648,8 +648,9 @@ private fun encodeItems(items: List<SavedItem>): String = JSONArray().apply {
 }.toString()
 
 private fun loadTiles(prefs: android.content.SharedPreferences): List<AppTile> = try {
-    val array = JSONArray(prefs.getString("tiles", "[]"))
-    if (array.length() == 0) knownApps else (0 until array.length()).map { i ->
+    val stored = prefs.getString("tiles", null) ?: return knownApps
+    val array = JSONArray(stored)
+    (0 until array.length()).map { i ->
         val o = array.getJSONObject(i)
         val base = knownApps.find { it.packageName == o.getString("packageName") } ?: AppTile(o.getString("packageName"), o.optString("defaultName", "Leaf"))
         base.copy(customName = o.optString("customName"), visible = o.optBoolean("visible", true))
