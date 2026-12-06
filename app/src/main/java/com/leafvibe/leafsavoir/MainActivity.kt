@@ -326,7 +326,7 @@ private fun LeafSavoirApp() {
                     { tile -> tiles = tiles.filterNot { it.packageName == tile.packageName }; prefs.edit().putString("tiles", encodeTiles(tiles)).apply() },
                     { showAddTile = true; newTileName = ""; newTilePackage = "" })
                 else -> ToolsScreen(Modifier.padding(padding), status, { status = it }, { picker.launch(arrayOf("*/*")) },
-                    { shareItems(context, itemsState) { status = it } },
+                    { shareItems(context, itemsState, statusSetter = { status = it }) },
                     { backupExporter.launch("LeafSavoir-sauvegarde.zip") },
                     { backupImporter.launch(arrayOf("application/zip", "application/x-zip-compressed")) })
             }
