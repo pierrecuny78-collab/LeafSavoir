@@ -171,9 +171,13 @@ private fun LeafSavoirApp() {
                 status = "Modification enregistrée."
             }
         } else if (text.isNotBlank()) {
-            val entry = SavedItem(UUID.randomUUID().toString(), cleanTitle, "TEXTE", "text/plain", text)
-            persist(listOf(entry) + itemsState)
-            status = "Contenu enregistré dans LeafSavoir."
+            if (itemsState.any { it.kind == "TEXTE" && it.text == text }) {
+                status = "Ce texte est déjà présent dans la bibliothèque."
+            } else {
+                val entry = SavedItem(UUID.randomUUID().toString(), cleanTitle, "TEXTE", "text/plain", text, folder = folderFilter.takeUnless { it == "Tous" } ?: "Non classé")
+                persist(listOf(entry) + itemsState)
+                status = "Contenu enregistré dans LeafSavoir."
+            }
         }
         editingItemId = null
     }
@@ -259,9 +263,15 @@ private fun LeafSavoirApp() {
                                 val file = File(context.filesDir, "leaf_${UUID.randomUUID()}.$ext")
                                 context.contentResolver.openInputStream(imageUri)?.use { input -> file.outputStream().use { output -> input.copyTo(output) } }
                                 if (file.exists() && file.length() > 0L) {
-                                    val entry = SavedItem(UUID.randomUUID().toString(), name, "FICHIER", mime, fileName = file.name)
-                                    persist(listOf(entry) + itemsState)
-                                    status = "Image du presse-papiers ajoutée."
+                                    val duplicate = itemsState.any { existing ->
+                                        existing.kind == "FICHIER" && File(context.filesDir, existing.fileName).let { it.exists() && sha256(it) == sha256(file) }
+                                    }
+                                    if (duplicate) { file.delete(); status = "Cette image est déjà dans la bibliothèque." }
+                                    else {
+                                        val entry = SavedItem(UUID.randomUUID().toString(), name, "FICHIER", mime, fileName = file.name, folder = folderFilter.takeUnless { it == "Tous" } ?: "Non classé")
+                                        persist(listOf(entry) + itemsState)
+                                        status = "Image du presse-papiers ajoutée."
+                                    }
                                 } else status = "Impossible de lire l'image copiée."
                             } catch (_: Exception) { status = "Impossible de récupérer l'image du presse-papiers." }
                         } else if (text.isNotBlank()) { saveText("Texte copié", text); status = "Texte du presse-papiers ajouté." }
