@@ -85,7 +85,6 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncoming(intent)
         recreate()
     }
 
@@ -117,8 +116,15 @@ class MainActivity : ComponentActivity() {
                 val target = File(filesDir, "leaf_${UUID.randomUUID()}.$extension")
                 contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
                 if (target.exists() && target.length() > 0L) {
-                    saved.add(0, SavedItem(UUID.randomUUID().toString(), name, "FICHIER", mime, fileName = target.name))
-                    changed = true
+                    val digest = sha256(target)
+                    val duplicate = saved.any { existing ->
+                        existing.kind == "FICHIER" && File(filesDir, existing.fileName).let { it.exists() && sha256(it) == digest }
+                    }
+                    if (duplicate) target.delete()
+                    else {
+                        saved.add(0, SavedItem(UUID.randomUUID().toString(), name, "FICHIER", mime, fileName = target.name))
+                        changed = true
+                    }
                 }
             } catch (_: Exception) { }
         }
