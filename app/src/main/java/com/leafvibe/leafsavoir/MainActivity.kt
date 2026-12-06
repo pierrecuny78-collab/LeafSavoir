@@ -24,7 +24,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.IosShare
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
@@ -413,7 +412,7 @@ private fun LibraryScreen(
                             Text(if (item.kind == "TEXTE") item.text.take(120) else "${item.mime} • fichier local", style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
                             Text(item.folder, style = MaterialTheme.typography.labelSmall, color = LeafGreen)
                         }
-                        if (item.kind == "FICHIER") IconButton(onClick = { onOpen(item) }) { Icon(Icons.Default.OpenInNew, "Ouvrir le fichier") }
+                        if (item.kind == "FICHIER") IconButton(onClick = { onOpen(item) }) { Icon(Icons.Default.Book, "Ouvrir le fichier") }
                         IconButton(onClick = { onEdit(item) }) { Icon(Icons.Default.Edit, "Modifier") }
                         IconButton(onClick = { onDelete(item.id) }) { Icon(Icons.Default.Delete, "Supprimer") }
                     }
