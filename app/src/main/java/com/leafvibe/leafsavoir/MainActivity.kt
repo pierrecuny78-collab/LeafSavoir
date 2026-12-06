@@ -202,7 +202,7 @@ private fun LeafSavoirApp() {
             try {
                 val name = queryName(context, uri) ?: "Document"
                 val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-                val extension = name.substringAfterLast('.', "bin").take(8)
+                val extension = name.substringAfterLast('.', "bin").take(8).filter { it.isLetterOrDigit() }.ifBlank { "bin" }
                 val file = File(context.filesDir, "leaf_${UUID.randomUUID()}.$extension")
                 context.contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use(input::copyTo) }
                 val digest = sha256(file)
@@ -271,8 +271,15 @@ private fun LeafSavoirApp() {
                         val chosenItems = itemsState.filter { it.id in chosen }
                         shareItems(context, chosenItems, statusSetter = { status = it })
                     },
-                    { id -> persist(itemsState.filterNot { it.id == id }); selectedIds = selectedIds - id; status = "Élément supprimé." },
+                    { id ->
+                        val removed = itemsState.find { it.id == id }
+                        persist(itemsState.filterNot { it.id == id })
+                        removed?.fileName?.takeIf { it.isNotBlank() }?.let { File(context.filesDir, it).delete() }
+                        selectedIds = selectedIds - id
+                        status = "Élément supprimé."
+                    },
                     { item -> editingItemId = item.id; editorTitle = item.title; editorText = item.text; showEditor = true },
+                    { item -> openSavedFile(context, item) { status = it } },
                     folderFilter, folders, { folderFilter = it },
                     { folder ->
                         folders = (folders + folder).distinct().sorted()
@@ -346,7 +353,7 @@ private fun LeafSavoirApp() {
 private fun LibraryScreen(
     modifier: Modifier, data: List<SavedItem>, query: String, onQuery: (String) -> Unit, selected: Set<String>,
     onSelect: (String) -> Unit, onImport: () -> Unit, onPaste: () -> Unit, onShare: (Set<String>) -> Unit,
-    onDelete: (String) -> Unit, onEdit: (SavedItem) -> Unit,
+    onDelete: (String) -> Unit, onEdit: (SavedItem) -> Unit, onOpen: (SavedItem) -> Unit,
     folderFilter: String, folders: List<String>, onFolderFilter: (String) -> Unit,
     onCreateFolder: (String) -> Unit, onMoveSelected: (String) -> Unit
 ) {
@@ -395,6 +402,7 @@ private fun LibraryScreen(
                             Text(if (item.kind == "TEXTE") item.text.take(120) else "${item.mime} • fichier local", style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
                             Text(item.folder, style = MaterialTheme.typography.labelSmall, color = LeafGreen)
                         }
+                        if (item.kind == "FICHIER") IconButton(onClick = { onOpen(item) }) { Icon(Icons.Default.OpenInNew, "Ouvrir le fichier") }
                         IconButton(onClick = { onEdit(item) }) { Icon(Icons.Default.Edit, "Modifier") }
                         IconButton(onClick = { onDelete(item.id) }) { Icon(Icons.Default.Delete, "Supprimer") }
                     }
@@ -477,6 +485,20 @@ private fun shareItems(context: Context, items: List<SavedItem>, statusSetter: (
         context.startActivity(Intent.createChooser(intent, "Partager depuis LeafSavoir"))
         statusSetter("Partage Android ouvert.")
     } catch (_: Exception) { statusSetter("Le partage n'a pas pu être préparé.") }
+}
+
+private fun openSavedFile(context: Context, item: SavedItem, status: (String) -> Unit) {
+    val file = File(context.filesDir, item.fileName)
+    if (!file.exists()) { status("Le fichier local est introuvable."); return }
+    try {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, item.mime.ifBlank { "*/*" })
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Ouvrir avec"))
+        status("Ouverture du fichier demandée.")
+    } catch (_: Exception) { status("Aucune application compatible pour ouvrir ce fichier.") }
 }
 
 private fun launchLeafApp(context: Context, tile: AppTile, status: (String) -> Unit) {
