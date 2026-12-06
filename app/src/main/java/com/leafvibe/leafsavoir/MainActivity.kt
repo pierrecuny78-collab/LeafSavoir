@@ -229,7 +229,7 @@ private fun LeafSavoirApp() {
                 )
                 "Applications" -> AppsScreen(Modifier.padding(padding), tiles, { tile -> renameTile = tile; renameValue = tile.label },
                     { tile -> launchLeafApp(context, tile, { status = it }) },
-                    { tile -> tiles = tiles.map { if (it.packageName == tile.packageName) it.copy(visible = !it.visible) }; prefs.edit().putString("tiles", encodeTiles(tiles)).apply() },
+                    { tile -> tiles = tiles.map { if (it.packageName == tile.packageName) it.copy(visible = !it.visible) else it }; prefs.edit().putString("tiles", encodeTiles(tiles)).apply() },
                     { tile -> tiles = tiles.filterNot { it.packageName == tile.packageName }; prefs.edit().putString("tiles", encodeTiles(tiles)).apply() })
                 else -> ToolsScreen(Modifier.padding(padding), status, { status = it }, { picker.launch(arrayOf("*/*")) }, { itemsState.forEach { shareItems(context, listOf(it)) { status = it } } })
             }
