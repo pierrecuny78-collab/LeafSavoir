@@ -490,6 +490,76 @@ private fun queryName(context: Context, uri: Uri): String? = try {
     }
 } catch (_: Exception) { null }
 
+private fun sha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(8192)
+        while (true) {
+            val count = input.read(buffer)
+            if (count <= 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+private fun backupItems(context: Context, uri: Uri, items: List<SavedItem>) {
+    val output = context.contentResolver.openOutputStream(uri) ?: error("Destination inaccessible")
+    ZipOutputStream(output.buffered()).use { zip ->
+        zip.putNextEntry(ZipEntry("items.json"))
+        zip.write(encodeItems(items).toByteArray(Charsets.UTF_8))
+        zip.closeEntry()
+        items.filter { it.kind == "FICHIER" }.forEach { item ->
+            val file = File(context.filesDir, item.fileName)
+            if (file.exists() && file.isFile) {
+                zip.putNextEntry(ZipEntry("files/" + file.name))
+                file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+    }
+}
+
+private fun restoreItems(context: Context, uri: Uri): List<SavedItem> {
+    val input = context.contentResolver.openInputStream(uri) ?: error("Archive inaccessible")
+    var json = ""
+    val restoredFiles = mutableMapOf<String, String>()
+    ZipInputStream(input.buffered()).use { zip ->
+        while (true) {
+            val entry = zip.nextEntry ?: break
+            when {
+                entry.name == "items.json" -> json = zip.readBytes().toString(Charsets.UTF_8)
+                entry.name.startsWith("files/") && !entry.isDirectory -> {
+                    val oldName = entry.name.substringAfterLast('/').filter { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }
+                    if (oldName.isNotBlank()) {
+                        val newName = "restore_" + UUID.randomUUID().toString() + "_" + oldName
+                        val target = File(context.filesDir, newName)
+                        target.outputStream().use { zip.copyTo(it) }
+                        restoredFiles[oldName] = newName
+                    }
+                }
+            }
+            zip.closeEntry()
+        }
+    }
+    require(json.isNotBlank()) { "Archive sans index" }
+    val array = JSONArray(json)
+    return (0 until array.length()).map { index ->
+        val item = array.getJSONObject(index)
+        val oldFile = item.optString("fileName")
+        SavedItem(
+            id = UUID.randomUUID().toString(),
+            title = item.optString("title", "Élément restauré"),
+            kind = item.optString("kind", "TEXTE"),
+            mime = item.optString("mime", "text/plain"),
+            text = item.optString("text"),
+            fileName = restoredFiles[oldFile] ?: "",
+            created = item.optLong("created", System.currentTimeMillis()),
+            folder = item.optString("folder", "Non classé")
+        )
+    }
+}
+
 private fun loadItems(prefs: android.content.SharedPreferences): List<SavedItem> = try {
     val array = JSONArray(prefs.getString("items", "[]"))
     (0 until array.length()).map { i ->
