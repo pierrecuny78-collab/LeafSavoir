@@ -81,18 +81,22 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncoming(intent)
+        recreate()
     }
 
     private fun handleIncoming(source: Intent?) {
         if (source == null) return
         val prefs = getSharedPreferences("leaf_savoir", MODE_PRIVATE)
-        val pending = JSONArray(prefs.getString("pending_imports", "[]"))
+        val saved = loadItems(prefs).toMutableList()
+        var changed = false
         val text = source.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-        if (!text.isNullOrBlank()) {
-            pending.put(JSONObject().put("kind", "TEXT").put("title", text.take(70)).put("text", text).put("mime", "text/plain"))
+        if (!text.isNullOrBlank() && saved.none { it.kind == "TEXTE" && it.text == text }) {
+            saved.add(0, SavedItem(UUID.randomUUID().toString(), text.lineSequence().first().take(70).ifBlank { "Texte partagé" }, "TEXTE", "text/plain", text))
+            changed = true
         }
         val uris = mutableListOf<Uri>()
-        source.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.add(it) }
+        @Suppress("DEPRECATION")
+        (source.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))?.let { uris.add(it) }
         source.clipData?.let { clip ->
             for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { if (it !in uris) uris.add(it) }
         }
@@ -104,12 +108,16 @@ class MainActivity : ComponentActivity() {
             try {
                 val name = queryDisplayName(uri) ?: "Document importé"
                 val mime = contentResolver.getType(uri) ?: "application/octet-stream"
-                val target = File(cacheDir, "incoming_${UUID.randomUUID()}")
-                contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use(input::copyTo) }
-                pending.put(JSONObject().put("kind", "FILE").put("title", name).put("fileName", target.name).put("mime", mime))
+                val extension = name.substringAfterLast('.', "bin").take(8).filter { it.isLetterOrDigit() }.ifBlank { "bin" }
+                val target = File(filesDir, "leaf_${UUID.randomUUID()}.$extension")
+                contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+                if (target.exists() && target.length() > 0L) {
+                    saved.add(0, SavedItem(UUID.randomUUID().toString(), name, "FICHIER", mime, fileName = target.name))
+                    changed = true
+                }
             } catch (_: Exception) { }
         }
-        if (pending.length() > 0) prefs.edit().putString("pending_imports", pending.toString()).apply()
+        if (changed) prefs.edit().putString("items", encodeItems(saved)).apply()
     }
 
     private fun queryDisplayName(uri: Uri): String? = try {
