@@ -201,9 +201,24 @@ private fun LeafSavoirApp() {
                     {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         val clip = clipboard.primaryClip
-                        val text = clip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                        if (text.isNotBlank()) { saveText("Texte copié", text); status = "Texte du presse-papiers ajouté." }
-                        else status = "Le presse-papiers ne contient pas de texte."
+                        val first = if (clip != null && clip.itemCount > 0) clip.getItemAt(0) else null
+                        val text = first?.coerceToText(context)?.toString().orEmpty()
+                        val imageUri = first?.uri
+                        if (imageUri != null) {
+                            try {
+                                val name = queryName(context, imageUri) ?: "Image collée"
+                                val mime = context.contentResolver.getType(imageUri) ?: "image/*"
+                                val ext = name.substringAfterLast('.', "jpg").take(8).filter { it.isLetterOrDigit() }.ifBlank { "jpg" }
+                                val file = File(context.filesDir, "leaf_${UUID.randomUUID()}.$ext")
+                                context.contentResolver.openInputStream(imageUri)?.use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+                                if (file.exists() && file.length() > 0L) {
+                                    val entry = SavedItem(UUID.randomUUID().toString(), name, "FICHIER", mime, fileName = file.name)
+                                    persist(listOf(entry) + itemsState)
+                                    status = "Image du presse-papiers ajoutée."
+                                } else status = "Impossible de lire l'image copiée."
+                            } catch (_: Exception) { status = "Impossible de récupérer l'image du presse-papiers." }
+                        } else if (text.isNotBlank()) { saveText("Texte copié", text); status = "Texte du presse-papiers ajouté." }
+                        else status = "Le presse-papiers ne contient pas de texte ou d'image accessible."
                     },
                     { chosen ->
                         val chosenItems = itemsState.filter { it.id in chosen }
