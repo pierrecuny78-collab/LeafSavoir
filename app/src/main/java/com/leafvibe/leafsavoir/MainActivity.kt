@@ -191,11 +191,25 @@ private fun LeafSavoirApp() {
     val backupImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) try {
             val restored = restoreItems(context, uri)
-            persist(restored)
-            folders = (restored.map { it.folder } + "Non classé").distinct().sorted()
+            val uniqueRestored = restored.filterNot { incoming ->
+                itemsState.any { existing ->
+                    if (incoming.kind == "TEXTE" && existing.kind == "TEXTE") incoming.text == existing.text
+                    else if (incoming.kind == "FICHIER" && existing.kind == "FICHIER") {
+                        val incomingFile = File(context.filesDir, incoming.fileName)
+                        val existingFile = File(context.filesDir, existing.fileName)
+                        incomingFile.exists() && existingFile.exists() && sha256(incomingFile) == sha256(existingFile)
+                    } else false
+                }
+            }
+            restored.filter { it !in uniqueRestored }.forEach { duplicate ->
+                if (duplicate.fileName.isNotBlank()) File(context.filesDir, duplicate.fileName).delete()
+            }
+            val merged = uniqueRestored + itemsState
+            persist(merged)
+            folders = (merged.map { it.folder } + "Non classé").distinct().sorted()
             prefs.edit().putStringSet("folders", folders.toSet()).apply()
             selectedIds = emptySet()
-            status = restored.size.toString() + " élément(s) restauré(s) depuis la sauvegarde."
+            status = uniqueRestored.size.toString() + " nouvel(aux) élément(s) restauré(s), sans écraser la bibliothèque."
         } catch (_: Exception) { status = "Sauvegarde invalide ou impossible à restaurer." }
     }
 
