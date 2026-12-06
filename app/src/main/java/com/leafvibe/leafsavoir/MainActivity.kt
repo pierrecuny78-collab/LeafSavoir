@@ -1,105 +1,396 @@
 package com.leafvibe.leafsavoir
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
 
-private data class Entry(val title: String, val category: String, val summary: String, val destination: String)
-private val samples = listOf(
-    Entry("Volcan", "Sciences", "Ouverture de la fiche sur les volcans, leur formation et les risques associés.", "LeafScience"),
-    Entry("Révolution française", "Histoire", "Repères chronologiques, acteurs et documents historiques.", "LeafHistoire"),
-    Entry("Cellule", "Biologie", "Unité fondamentale du vivant : structure, organites et fonctions.", "LeafBiology"),
-    Entry("Système solaire", "Astronomie", "Soleil, planètes, satellites et petits corps.", "LeafAstronomie"),
-    Entry("Photosynthèse", "Biologie", "Transformation de l'énergie lumineuse en énergie chimique.", "LeafBiology"),
-    Entry("Équation", "Mathématiques", "Notion mathématique et méthodes de résolution.", "LeafMath")
+private val LeafNavy = Color(0xFF0F1B2B)
+private val LeafGreen = Color(0xFF22C55E)
+private val LeafSurface = Color(0xFFF4F7F5)
+
+private data class SavedItem(
+    val id: String,
+    val title: String,
+    val kind: String,
+    val mime: String,
+    val text: String = "",
+    val fileName: String = "",
+    val created: Long = System.currentTimeMillis()
+)
+
+private data class AppTile(val packageName: String, val defaultName: String, val customName: String = "", val visible: Boolean = true) {
+    val label: String get() = customName.ifBlank { defaultName }
+}
+
+private val knownApps = listOf(
+    AppTile("com.leafvibe.leafmath", "LeafMath"),
+    AppTile("com.leafvibe.leafphysiquechimie", "LeafPhysique-chimie"),
+    AppTile("com.leafvibe.leafhistoire", "LeafHistoire"),
+    AppTile("com.leafvibe.leafbiology", "LeafBiology"),
+    AppTile("com.leafvibe.leafscience", "LeafScience"),
+    AppTile("com.leafvibe.leafastronomie", "LeafAstronomie"),
+    AppTile("com.leafvibe.leafgeographie", "LeafGeographie"),
+    AppTile("com.leafvibe.leafsavoir", "LeafSavoir")
 )
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val incoming = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-        setContent { LeafSavoirScreen(incoming) }
+        handleIncoming(intent)
+        setContent { LeafSavoirApp() }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncoming(intent)
+        recreate()
+    }
+
+    private fun handleIncoming(source: Intent?) {
+        if (source == null) return
+        val prefs = getSharedPreferences("leaf_savoir", MODE_PRIVATE)
+        val saved = loadItems(prefs).toMutableList()
+        var changed = false
+        val text = source.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        if (!text.isNullOrBlank() && saved.none { it.kind == "TEXTE" && it.text == text }) {
+            saved.add(0, SavedItem(UUID.randomUUID().toString(), text.lineSequence().first().take(70).ifBlank { "Texte partagé" }, "TEXTE", "text/plain", text))
+            changed = true
+        }
+        val uris = mutableListOf<Uri>()
+        @Suppress("DEPRECATION")
+        (source.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))?.let { uris.add(it) }
+        source.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { if (it !in uris) uris.add(it) }
+        }
+        if (source.action == Intent.ACTION_SEND_MULTIPLE) {
+            @Suppress("DEPRECATION")
+            source.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.forEach { if (it !in uris) uris.add(it) }
+        }
+        uris.forEach { uri ->
+            try {
+                val name = queryDisplayName(uri) ?: "Document importé"
+                val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+                val extension = name.substringAfterLast('.', "bin").take(8).filter { it.isLetterOrDigit() }.ifBlank { "bin" }
+                val target = File(filesDir, "leaf_${UUID.randomUUID()}.$extension")
+                contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+                if (target.exists() && target.length() > 0L) {
+                    saved.add(0, SavedItem(UUID.randomUUID().toString(), name, "FICHIER", mime, fileName = target.name))
+                    changed = true
+                }
+            } catch (_: Exception) { }
+        }
+        if (changed) prefs.edit().putString("items", encodeItems(saved)).apply()
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = try {
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    } catch (_: Exception) { null }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LeafSavoirScreen(incoming: String) {
+private fun LeafSavoirApp() {
     val context = LocalContext.current
-    var query by remember { mutableStateOf(incoming) }
-    var selected by remember { mutableStateOf<Entry?>(null) }
-    var status by remember { mutableStateOf("Recherche locale prête — fonctionne hors connexion.") }
-    val teal = Color(0xFF087E8B)
-    val results = remember(query) {
-        if (query.isBlank()) samples else samples.filter {
-            it.title.contains(query, true) || it.category.contains(query, true) || it.summary.contains(query, true)
+    val prefs = remember { context.getSharedPreferences("leaf_savoir", Context.MODE_PRIVATE) }
+    var itemsState by remember { mutableStateOf(loadItems(prefs)) }
+    var tiles by remember { mutableStateOf(loadTiles(prefs)) }
+    var query by remember { mutableStateOf("") }
+    var currentTab by remember { mutableStateOf("Bibliothèque") }
+    var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var editorText by remember { mutableStateOf("") }
+    var editorTitle by remember { mutableStateOf("") }
+    var showEditor by remember { mutableStateOf(false) }
+    var renameTile by remember { mutableStateOf<AppTile?>(null) }
+    var renameValue by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("Votre espace de connaissances est prêt.") }
+
+    fun persist(next: List<SavedItem>) {
+        itemsState = next
+        prefs.edit().putString("items", encodeItems(next)).apply()
+    }
+    fun saveText(title: String, text: String) {
+        if (text.isBlank()) return
+        val entry = SavedItem(UUID.randomUUID().toString(), title.ifBlank { text.lineSequence().first().take(60) }, "TEXTE", "text/plain", text)
+        persist(listOf(entry) + itemsState)
+        status = "Contenu enregistré dans LeafSavoir."
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        var imported = 0
+        uris.forEach { uri ->
+            try {
+                val name = queryName(context, uri) ?: "Document"
+                val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                val extension = name.substringAfterLast('.', "bin").take(8)
+                val file = File(context.filesDir, "leaf_${UUID.randomUUID()}.$extension")
+                context.contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use(input::copyTo) }
+                val item = SavedItem(UUID.randomUUID().toString(), name, "FICHIER", mime, fileName = file.name)
+                persist(listOf(item) + itemsState)
+                imported++
+            } catch (_: Exception) { status = "Impossible d'importer un fichier. Vérifiez son accès." }
+        }
+        if (imported > 0) status = "$imported fichier(s) importé(s) et conservé(s) hors connexion."
+    }
+
+    MaterialTheme(colorScheme = lightColorScheme(primary = LeafGreen, onPrimary = LeafNavy, secondary = LeafNavy, background = LeafSurface, surface = Color.White)) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Column { Text("LeafSavoir", fontWeight = FontWeight.Bold); Text("Collecter • Organiser • Partager", style = MaterialTheme.typography.labelSmall) } },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = LeafNavy, titleContentColor = Color.White, actionIconContentColor = LeafGreen)
+                )
+            },
+            bottomBar = {
+                NavigationBar(containerColor = LeafNavy) {
+                    listOf("Bibliothèque", "Applications", "Outils").forEach { tab ->
+                        NavigationBarItem(selected = currentTab == tab, onClick = { currentTab = tab; selectedIds = emptySet() },
+                            icon = { Icon(when(tab) { "Applications" -> Icons.Default.Folder; "Outils" -> Icons.Default.Settings; else -> Icons.Default.Book }, null) },
+                            label = { Text(tab) }, colors = NavigationBarItemDefaults.colors(selectedIconColor = LeafGreen, selectedTextColor = LeafGreen, unselectedIconColor = Color.LightGray, unselectedTextColor = Color.LightGray, indicatorColor = LeafNavy))
+                    }
+                }
+            },
+            floatingActionButton = {
+                if (currentTab == "Bibliothèque") FloatingActionButton(onClick = { editorTitle = ""; editorText = ""; showEditor = true }, containerColor = LeafGreen, contentColor = LeafNavy) { Icon(Icons.Default.Add, "Créer") }
+            }
+        ) { padding ->
+            when (currentTab) {
+                "Bibliothèque" -> LibraryScreen(
+                    Modifier.padding(padding), itemsState, query, { query = it }, selectedIds,
+                    { id -> selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id },
+                    { picker.launch(arrayOf("*/*")) },
+                    {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val clip = clipboard.primaryClip
+                        val first = if (clip != null && clip.itemCount > 0) clip.getItemAt(0) else null
+                        val text = first?.coerceToText(context)?.toString().orEmpty()
+                        val imageUri = first?.uri
+                        if (imageUri != null) {
+                            try {
+                                val name = queryName(context, imageUri) ?: "Image collée"
+                                val mime = context.contentResolver.getType(imageUri) ?: "image/*"
+                                val ext = name.substringAfterLast('.', "jpg").take(8).filter { it.isLetterOrDigit() }.ifBlank { "jpg" }
+                                val file = File(context.filesDir, "leaf_${UUID.randomUUID()}.$ext")
+                                context.contentResolver.openInputStream(imageUri)?.use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+                                if (file.exists() && file.length() > 0L) {
+                                    val entry = SavedItem(UUID.randomUUID().toString(), name, "FICHIER", mime, fileName = file.name)
+                                    persist(listOf(entry) + itemsState)
+                                    status = "Image du presse-papiers ajoutée."
+                                } else status = "Impossible de lire l'image copiée."
+                            } catch (_: Exception) { status = "Impossible de récupérer l'image du presse-papiers." }
+                        } else if (text.isNotBlank()) { saveText("Texte copié", text); status = "Texte du presse-papiers ajouté." }
+                        else status = "Le presse-papiers ne contient pas de texte ou d'image accessible."
+                    },
+                    { chosen ->
+                        val chosenItems = itemsState.filter { it.id in chosen }
+                        shareItems(context, chosenItems, statusSetter = { status = it })
+                    },
+                    { id -> persist(itemsState.filterNot { it.id == id }); selectedIds = selectedIds - id; status = "Élément supprimé." },
+                    { item -> editorTitle = item.title; editorText = item.text; showEditor = true }
+                )
+                "Applications" -> AppsScreen(Modifier.padding(padding), tiles, { tile -> renameTile = tile; renameValue = tile.label },
+                    { tile -> launchLeafApp(context, tile, { status = it }) },
+                    { tile -> tiles = tiles.map { if (it.packageName == tile.packageName) it.copy(visible = !it.visible) }; prefs.edit().putString("tiles", encodeTiles(tiles)).apply() },
+                    { tile -> tiles = tiles.filterNot { it.packageName == tile.packageName }; prefs.edit().putString("tiles", encodeTiles(tiles)).apply() })
+                else -> ToolsScreen(Modifier.padding(padding), status, { status = it }, { picker.launch(arrayOf("*/*")) }, { itemsState.forEach { shareItems(context, listOf(it)) { status = it } } })
+            }
         }
     }
-    MaterialTheme(colorScheme = lightColorScheme(primary = teal, secondary = Color(0xFF36A6A6))) {
-        Scaffold(topBar = { TopAppBar(title = { Text("LeafSavoir  •  Le savoir connecté") }) }) { pad ->
-            LazyColumn(Modifier.fillMaxSize().padding(pad).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                item {
-                    Text("Une recherche pour tout l’écosystème Leaf", style = MaterialTheme.typography.titleLarge)
-                    Text("Retrouve tes fiches, notes et contenus partagés. Envoie ensuite chaque résultat vers le Leaf spécialisé.")
-                }
-                item {
-                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Que souhaites-tu rechercher ?") }, singleLine = true)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                        Button(onClick = {
-                            if (query.isNotBlank()) {
-                                val url = "https://fr.wikipedia.org/w/index.php?search=" + Uri.encode(query)
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            }
-                        }, enabled = query.isNotBlank()) { Text("Chercher sur Wikipédia") }
-                        OutlinedButton(onClick = { query = ""; selected = null }) { Text("Effacer") }
-                    }
-                }
-                item { Text("Résultats Leaf", style = MaterialTheme.typography.titleMedium) }
-                if (results.isEmpty()) item { Text("Aucun résultat local. Essaie Wikipédia ou ajoute une fiche partagée.") }
-                items(results) { entry ->
-                    ElevatedCard(onClick = { selected = entry }, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text(entry.title, style = MaterialTheme.typography.titleMedium)
-                            Text(entry.category, color = teal, style = MaterialTheme.typography.labelMedium)
-                            Text(entry.summary)
-                            Text("Ouvrir / transmettre → ${entry.destination}", color = teal)
+
+    if (showEditor) AlertDialog(
+        onDismissRequest = { showEditor = false },
+        title = { Text("Nouvelle fiche / note") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(editorTitle, { editorTitle = it }, label = { Text("Titre") }, singleLine = true)
+            OutlinedTextField(editorText, { editorText = it }, label = { Text("Texte ou contenu") }, minLines = 4)
+        } },
+        confirmButton = { TextButton(onClick = { saveText(editorTitle, editorText); showEditor = false }) { Text("Enregistrer") } },
+        dismissButton = { TextButton(onClick = { showEditor = false }) { Text("Annuler") } }
+    )
+    renameTile?.let { tile ->
+        AlertDialog(onDismissRequest = { renameTile = null }, title = { Text("Renommer le bouton") },
+            text = { OutlinedTextField(renameValue, { renameValue = it }, label = { Text("Nom personnalisé") }) },
+            confirmButton = { TextButton(onClick = {
+                tiles = tiles.map { if (it.packageName == tile.packageName) it.copy(customName = renameValue.trim()) else it }
+                prefs.edit().putString("tiles", encodeTiles(tiles)).apply()
+                renameTile = null
+            }) { Text("Valider") } },
+            dismissButton = { TextButton(onClick = { renameTile = null }) { Text("Annuler") } })
+    }
+}
+
+@Composable
+private fun LibraryScreen(
+    modifier: Modifier, data: List<SavedItem>, query: String, onQuery: (String) -> Unit, selected: Set<String>,
+    onSelect: (String) -> Unit, onImport: () -> Unit, onPaste: () -> Unit, onShare: (Set<String>) -> Unit,
+    onDelete: (String) -> Unit, onEdit: (SavedItem) -> Unit
+) {
+    val filtered = data.filter { query.isBlank() || it.title.contains(query, true) || it.text.contains(query, true) || it.mime.contains(query, true) }
+    Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Votre bibliothèque", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("${data.size} élément(s) conservé(s) sur cet appareil", color = Color.DarkGray)
+        OutlinedTextField(query, onQuery, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Rechercher dans vos contenus") }, leadingIcon = { Icon(Icons.Default.Search, null) })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onPaste, modifier = Modifier.weight(1f)) { Icon(Icons.Default.ContentPaste, null); Spacer(Modifier.width(5.dp)); Text("Coller") }
+            OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(5.dp)); Text("Importer") }
+        }
+        if (selected.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Text("${selected.size} sélectionné(s)", fontWeight = FontWeight.Bold)
+                Button(onClick = { onShare(selected) }) { Icon(Icons.Default.IosShare, null); Text("Partager") }
+            }
+        }
+        if (filtered.isEmpty()) Text("Aucun contenu. Collez du texte ou importez des images et documents.", color = Color.Gray)
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(filtered, key = { it.id }) { item ->
+                ElevatedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = item.id in selected, onCheckedChange = { onSelect(item.id) })
+                        Column(Modifier.weight(1f).selectable(selected = item.id in selected, onClick = { onSelect(item.id) })) {
+                            Text(item.title, fontWeight = FontWeight.SemiBold)
+                            Text(if (item.kind == "TEXTE") item.text.take(120) else "${item.mime} • fichier local", style = MaterialTheme.typography.bodySmall, color = Color.DarkGray)
                         }
+                        IconButton(onClick = { onEdit(item) }) { Icon(Icons.Default.Edit, "Modifier") }
+                        IconButton(onClick = { onDelete(item.id) }) { Icon(Icons.Default.Delete, "Supprimer") }
                     }
                 }
-                selected?.let { entry ->
-                    item {
-                        ElevatedCard(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Transmettre : ${entry.title}", style = MaterialTheme.typography.titleMedium)
-                                Text("Application proposée : ${entry.destination}")
-                                Button(onClick = {
-                                    val send = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, entry.title)
-                                        putExtra(Intent.EXTRA_TEXT, "${entry.title}\n${entry.summary}\nSource : LeafSavoir")
-                                    }
-                                    context.startActivity(Intent.createChooser(send, "Envoyer vers une application Leaf"))
-                                    status = "Partage ouvert. Choisis l’application de destination."
-                                }) { Text("Partager la fiche") }
-                                OutlinedButton(onClick = { selected = null }) { Text("Fermer") }
-                            }
-                        }
-                    }
-                }
-                item { Text(status, style = MaterialTheme.typography.bodySmall) }
-                item { Text("Prochaine étape : connecteurs LeafBridge pour rechercher directement dans LeafNotes et les bibliothèques des autres Leaf.", style = MaterialTheme.typography.bodySmall) }
             }
         }
     }
 }
+
+@Composable
+private fun AppsScreen(modifier: Modifier, tiles: List<AppTile>, onRename: (AppTile) -> Unit, onLaunch: (AppTile) -> Unit, onHide: (AppTile) -> Unit, onDelete: (AppTile) -> Unit) {
+    Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Mes applications Leaf", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("Personnalisez les boutons. Supprimer un bouton ne désinstalle jamais l'application.")
+        tiles.filter { it.visible }.forEach { tile ->
+            ElevatedCard {
+                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Book, null, tint = LeafGreen)
+                    Spacer(Modifier.width(10.dp))
+                    Text(tile.label, Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                    TextButton(onClick = { onLaunch(tile) }) { Text("Ouvrir") }
+                    IconButton(onClick = { onRename(tile) }) { Icon(Icons.Default.Edit, "Renommer") }
+                    IconButton(onClick = { onHide(tile) }) { Icon(Icons.Default.Delete, "Masquer") }
+                    IconButton(onClick = { onDelete(tile) }) { Icon(Icons.Default.Delete, "Supprimer le bouton") }
+                }
+            }
+        }
+        if (tiles.none { it.visible }) Text("Aucun bouton visible. Les applications peuvent être réajoutées depuis la configuration.")
+    }
+}
+
+@Composable
+private fun ToolsScreen(modifier: Modifier, status: String, onStatus: (String) -> Unit, onImport: () -> Unit, onShareAll: () -> Unit) {
+    Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Outils et sauvegardes", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        ElevatedCard { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("État de LeafSavoir", fontWeight = FontWeight.Bold)
+            Text(status)
+            Text("Les fiches texte sont conservées localement. Les pièces jointes importées sont stockées dans l'espace privé de l'application.")
+        } }
+        OutlinedButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) { Text("Importer des fichiers") }
+        OutlinedButton(onClick = onShareAll, modifier = Modifier.fillMaxWidth()) { Text("Partager les éléments") }
+        Text("Prochaine évolution : sauvegarde ZIP complète et restauration, catégories et sous-dossiers, corbeille et transfert ciblé vers les applications Leaf.", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+private fun shareItems(context: Context, items: List<SavedItem>, statusSetter: (String) -> Unit = {}) {
+    if (items.isEmpty()) { statusSetter("Sélectionnez au moins un élément."); return }
+    try {
+        val uris = ArrayList<Uri>()
+        val texts = items.filter { it.kind == "TEXTE" }.joinToString("\n\n") { "${it.title}\n${it.text}" }
+        items.filter { it.kind == "FICHIER" }.forEach { item ->
+            val file = File(context.filesDir, item.fileName)
+            if (file.exists()) uris.add(FileProvider.getUriForFile(context, "${context.packageName}.files", file))
+        }
+        val intent = if (uris.size > 1) Intent(Intent.ACTION_SEND_MULTIPLE) else Intent(Intent.ACTION_SEND)
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (uris.isNotEmpty()) {
+            intent.type = if (uris.size == 1) items.first { it.kind == "FICHIER" }.mime else "*/*"
+            if (uris.size > 1) intent.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris) else intent.putExtra(Intent.EXTRA_STREAM, uris.first())
+            if (texts.isNotBlank()) intent.putExtra(Intent.EXTRA_TEXT, texts)
+        } else {
+            intent.type = "text/plain"
+            intent.putExtra(Intent.EXTRA_TEXT, texts)
+        }
+        context.startActivity(Intent.createChooser(intent, "Partager depuis LeafSavoir"))
+        statusSetter("Partage Android ouvert.")
+    } catch (_: Exception) { statusSetter("Le partage n'a pas pu être préparé.") }
+}
+
+private fun launchLeafApp(context: Context, tile: AppTile, status: (String) -> Unit) {
+    val launch = context.packageManager.getLaunchIntentForPackage(tile.packageName)
+    if (launch != null) context.startActivity(launch) else status("${tile.label} n'est pas installée ou son identifiant doit être configuré.")
+}
+
+private fun queryName(context: Context, uri: Uri): String? = try {
+    context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(0) else null
+    }
+} catch (_: Exception) { null }
+
+private fun loadItems(prefs: android.content.SharedPreferences): List<SavedItem> = try {
+    val array = JSONArray(prefs.getString("items", "[]"))
+    (0 until array.length()).map { i ->
+        val o = array.getJSONObject(i)
+        SavedItem(o.getString("id"), o.getString("title"), o.getString("kind"), o.getString("mime"), o.optString("text"), o.optString("fileName"), o.optLong("created"))
+    }
+} catch (_: Exception) { emptyList() }
+
+private fun encodeItems(items: List<SavedItem>): String = JSONArray().apply {
+    items.forEach { item -> put(JSONObject().put("id", item.id).put("title", item.title).put("kind", item.kind).put("mime", item.mime).put("text", item.text).put("fileName", item.fileName).put("created", item.created)) }
+}.toString()
+
+private fun loadTiles(prefs: android.content.SharedPreferences): List<AppTile> = try {
+    val array = JSONArray(prefs.getString("tiles", "[]"))
+    if (array.length() == 0) knownApps else (0 until array.length()).map { i ->
+        val o = array.getJSONObject(i)
+        val base = knownApps.find { it.packageName == o.getString("packageName") } ?: AppTile(o.getString("packageName"), o.optString("defaultName", "Leaf"))
+        base.copy(customName = o.optString("customName"), visible = o.optBoolean("visible", true))
+    }
+} catch (_: Exception) { knownApps }
+
+private fun encodeTiles(tiles: List<AppTile>): String = JSONArray().apply {
+    tiles.forEach { tile -> put(JSONObject().put("packageName", tile.packageName).put("defaultName", tile.defaultName).put("customName", tile.customName).put("visible", tile.visible)) }
+}.toString()
